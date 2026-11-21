@@ -1,6 +1,9 @@
 
 from collections.abc import Mapping
+from math import isfinite
 
+
+CONFIDENCE_THRESHOLD = 0.25
 
 MISSING_PPE_CLASSES = {
     "NO-Hardhat": "Hardhat may be missing",
@@ -21,6 +24,7 @@ def run_compliance_agent(detections):
     Review detected PPE labels and return a prototype
     compliance summary. Human review is required.
     """
+
     if not isinstance(detections, list):
         raise ValueError("detections must be a list")
 
@@ -28,23 +32,27 @@ def run_compliance_agent(detections):
     detected_ppe = set()
 
     for item in detections:
+
         if not isinstance(item, Mapping):
             raise ValueError("Each detection must be a dictionary")
 
         label = item.get("class")
         confidence = item.get("confidence", 0)
 
-        if not isinstance(label, str):
-            raise ValueError("Each detection must include a class name")
+        if not isinstance(label, str) or not label.strip():
+            raise ValueError("Each detection must include a valid class name")
 
         if (
             isinstance(confidence, bool)
             or not isinstance(confidence, (int, float))
+            or not isfinite(confidence)
             or not 0 <= confidence <= 1
         ):
-            raise ValueError("Detection confidence must be between 0 and 1")
+            raise ValueError(
+                "Detection confidence must be a finite number between 0 and 1"
+            )
 
-        if confidence < 0.25:
+        if confidence < CONFIDENCE_THRESHOLD:
             continue
 
         if label in MISSING_PPE_CLASSES:

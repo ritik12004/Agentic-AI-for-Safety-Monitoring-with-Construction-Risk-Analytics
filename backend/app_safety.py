@@ -1,15 +1,9 @@
 
-from pathlib import Path
 from typing import TypedDict
 
 from langgraph.graph import StateGraph, START, END
 
 from safety_file import run_safety_agent
-
-
-# ---------------- Project Path ----------------
-
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
 # ---------------- Safety Graph State ----------------
@@ -25,14 +19,35 @@ class SafetyState(TypedDict, total=False):
 
 def analyze_safety(state: SafetyState):
     """
-    Analyze YOLOv8 detections using the existing Safety Agent.
+    Analyze YOLO detections using the existing Safety Agent.
     """
 
-    result = run_safety_agent(state.get("detections", []))
+    detections = state.get("detections", [])
+
+    if not isinstance(detections, list):
+        raise ValueError("Detections must be provided as a list.")
+
+    result = run_safety_agent(detections)
+
+    if not isinstance(result, dict):
+        raise ValueError("Safety Agent must return a dictionary.")
+
+    events = result.get("events", [])
+    alerts = result.get("alerts", [])
+
+    if not isinstance(events, list):
+        raise ValueError("Safety Agent events must be a list.")
+
+    if not isinstance(alerts, list):
+        raise ValueError("Safety Agent alerts must be a list.")
+
+    # Preserve the existing result structure for app.py
+    result["events"] = events
+    result["alerts"] = alerts
 
     return {
         "safety_result": result,
-        "findings": result["events"],
+        "findings": events,
     }
 
 
@@ -40,7 +55,7 @@ def analyze_safety(state: SafetyState):
 
 def decide_route(state: SafetyState):
     """
-    Route the workflow based on detected safety findings.
+    Route workflow according to PPE findings.
     """
 
     if state.get("findings"):
@@ -53,10 +68,8 @@ def decide_route(state: SafetyState):
 
 def create_review_state(state: SafetyState):
     """
-    Mark detected PPE findings for human review.
+    Mark generated PPE findings for human review.
     """
-
-    print("Review alert required")
 
     return {
         "decision": "pending_safety_review"
@@ -69,8 +82,6 @@ def record_no_finding(state: SafetyState):
     """
     Record that no PPE violation was detected.
     """
-
-    print("No PPE violation detected")
 
     return {
         "decision": "no_violation_detected"
@@ -106,7 +117,7 @@ safety_graph = workflow.compile()
 
 def run_safety_graph(detections: list):
     """
-    Run detections through the Day 3 conditional safety graph.
+    Run detections through the conditional Safety Agent graph.
     """
 
     if not isinstance(detections, list):

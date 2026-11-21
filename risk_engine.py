@@ -1,4 +1,8 @@
 
+from collections.abc import Mapping
+from math import isfinite
+
+
 def calculate_site_risk(detections):
     """
     Milestone 1: Site Risk Monitoring and Hazard Detection.
@@ -9,19 +13,20 @@ def calculate_site_risk(detections):
     This is not a certified safety assessment.
     """
 
+    if not isinstance(detections, list):
+        raise ValueError("Detections must be provided as a list.")
+
     findings = []
     missing_ppe_categories = set()
     equipment_categories = set()
     site_review_categories = set()
 
-    # Classes indicating possible missing protective equipment.
     high_risk_ppe = {
         "no-hardhat",
         "no-safety vest",
         "no-mask",
     }
 
-    # Classes indicating PPE was detected.
     ppe_classes = {
         "hardhat",
         "safety vest",
@@ -29,7 +34,6 @@ def calculate_site_risk(detections):
         "mask",
     }
 
-    # Detection of equipment does not automatically mean danger.
     equipment_classes = {
         "excavator",
         "machinery",
@@ -54,26 +58,38 @@ def calculate_site_risk(detections):
     }
 
     for item in detections:
-        class_name = str(item.get("class", "")).strip().lower()
+
+        if not isinstance(item, Mapping):
+            raise ValueError("Each detection must be a dictionary.")
+
+        original_name = item.get("class")
+
+        if not isinstance(original_name, str) or not original_name.strip():
+            continue
+
+        class_name = original_name.strip().lower()
+
+        confidence = item.get("confidence", 0)
+
+        if isinstance(confidence, bool):
+            continue
 
         try:
-            confidence = float(item.get("confidence", 0))
+            confidence = float(confidence)
         except (TypeError, ValueError):
             continue
 
-        # Ignore invalid or low-confidence detections.
-        if not 0.25 <= confidence <= 1.0:
+        # Ignore invalid and low-confidence detections.
+        if not isfinite(confidence) or not 0.25 <= confidence <= 1.0:
             continue
-
-        original_name = str(item.get("class", "")).strip()
 
         if class_name in high_risk_ppe:
             missing_ppe_categories.add(class_name)
 
             findings.append({
-                "hazard": f"Possible missing PPE: {original_name}",
+                "hazard": f"Possible missing PPE: {original_name.strip()}",
                 "severity": "High",
-                "confidence": confidence,
+                "confidence": round(confidence, 3),
                 "recommendation": (
                     "Review the image and verify PPE compliance "
                     "before taking safety action."
@@ -82,9 +98,9 @@ def calculate_site_risk(detections):
 
         elif class_name in ppe_classes:
             findings.append({
-                "hazard": f"PPE detected: {original_name}",
+                "hazard": f"PPE detected: {original_name.strip()}",
                 "severity": "Information",
-                "confidence": confidence,
+                "confidence": round(confidence, 3),
                 "recommendation": (
                     "Review the image to verify that PPE is worn "
                     "correctly by the relevant worker."
@@ -95,9 +111,12 @@ def calculate_site_risk(detections):
             equipment_categories.add(class_name)
 
             findings.append({
-                "hazard": f"Equipment or vehicle detected: {original_name}",
+                "hazard": (
+                    f"Equipment or vehicle detected: "
+                    f"{original_name.strip()}"
+                ),
                 "severity": "Review",
-                "confidence": confidence,
+                "confidence": round(confidence, 3),
                 "recommendation": (
                     "Review equipment movement, nearby workers, "
                     "and separation from pedestrian areas."
@@ -108,19 +127,15 @@ def calculate_site_risk(detections):
             site_review_categories.add(class_name)
 
             findings.append({
-                "hazard": f"Site object detected: {original_name}",
+                "hazard": f"Site object detected: {original_name.strip()}",
                 "severity": "Review",
-                "confidence": confidence,
+                "confidence": round(confidence, 3),
                 "recommendation": (
                     "Review the scene for potential safety concerns."
                 ),
             })
 
-    # Transparent prototype score:
-    # Missing-PPE categories carry the greatest weight.
-    # Equipment and site objects add limited review points.
-    # Repeated detections of the same class do not repeatedly
-    # increase the score.
+    # Prototype scoring: unique categories, not detection count.
     ppe_points = min(len(missing_ppe_categories) * 25, 75)
     equipment_points = min(len(equipment_categories) * 5, 15)
     site_review_points = min(len(site_review_categories) * 5, 10)

@@ -1,6 +1,15 @@
+
 fastapi
 uvicorn[standard]
 python-multipart
 ultralytics
 opencv-python
 pillow
+langgraph
+sqlalchemy
+PyJWT
+python-dotenv
+pwdlib[argon2]
+google-genai
+pydantic
+pytest

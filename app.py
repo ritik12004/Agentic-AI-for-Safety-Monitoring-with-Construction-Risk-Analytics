@@ -33,6 +33,9 @@ from db import (
     update_notification_status,
     save_ppe_events,
     list_ppe_events,
+    get_zone_safety_analytics,
+    get_worker_safety_analytics,
+    get_repeated_violation_zones,
 )
 
 from gemini_agent import generate_safety_explanation
@@ -291,14 +294,45 @@ async def detect_hazards(
 
         detections = []
 
+        # Prototype site layout: split the uploaded image into three
+        # equal vertical zones. This is a demo mapping, not a real site map.
+        image_height, image_width = result.orig_shape
+
         for box in result.boxes:
             class_id = int(box.cls[0].item())
+
+            x1, y1, x2, y2 = [
+                float(value) for value in box.xyxy[0].tolist()
+            ]
+            center_x = (x1 + x2) / 2
+            center_y = (y1 + y2) / 2
+
+            if center_x < image_width / 3:
+                zone_id, zone_name = "zone_a", "Zone A"
+            elif center_x < (2 * image_width) / 3:
+                zone_id, zone_name = "zone_b", "Zone B"
+            else:
+                zone_id, zone_name = "zone_c", "Zone C"
 
             detections.append({
                 "class": model.names[class_id],
                 "confidence": round(
                     float(box.conf[0].item()), 3
                 ),
+                "bounding_box": [
+                    round(x1, 2),
+                    round(y1, 2),
+                    round(x2, 2),
+                    round(y2, 2),
+                ],
+                "center": [
+                    round(center_x, 2),
+                    round(center_y, 2),
+                ],
+                "zone_id": zone_id,
+                "zone_name": zone_name,
+                # No worker identity is inferred from a still image.
+                "worker_id": None,
             })
 
         environmental_data = None
@@ -472,6 +506,27 @@ def get_my_ppe_events(
             "Human review is required before confirming violations."
         ),
     }
+
+
+# --------------------------------------------------
+# MILESTONE 2: SAFETY ANALYTICS
+# --------------------------------------------------
+
+@app.get("/safety-analytics/zones")
+def get_zone_analytics(current_user=Depends(get_current_user)):
+    return get_zone_safety_analytics(current_user["id"])
+
+
+@app.get("/safety-analytics/workers")
+def get_worker_analytics(current_user=Depends(get_current_user)):
+    return get_worker_safety_analytics(current_user["id"])
+
+
+@app.get("/safety-analytics/accident-prone-zones")
+def get_accident_prone_zone_candidates(
+    current_user=Depends(get_current_user),
+):
+    return get_repeated_violation_zones(current_user["id"])
 
 
 # --------------------------------------------------

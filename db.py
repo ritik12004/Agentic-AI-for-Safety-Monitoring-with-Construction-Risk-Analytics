@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import (
     JSON, Boolean, DateTime, Float, ForeignKey,
-    Integer, String, create_engine
+    Integer, String, create_engine, inspect
 )
 from sqlalchemy.orm import (
     DeclarativeBase, Mapped, mapped_column, sessionmaker
@@ -93,6 +93,9 @@ class PPEEvent(Base):
         ForeignKey("users.id"), index=True, nullable=False
     )
     image_id: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    zone_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    zone_name: Mapped[str | None] = mapped_column(String(150), nullable=True)
+    worker_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
     event_type: Mapped[str] = mapped_column(String(100), nullable=False)
     ppe_class: Mapped[str] = mapped_column(String(100), nullable=False)
     message: Mapped[str] = mapped_column(String(500), nullable=False)
@@ -109,7 +112,26 @@ class PPEEvent(Base):
 
 
 def init_db():
+    # Create any new tables, then safely add missing PPE columns to existing databases.
     Base.metadata.create_all(engine)
+
+    inspector = inspect(engine)
+    if "ppe_events" in inspector.get_table_names():
+        existing_columns = {
+            column["name"] for column in inspector.get_columns("ppe_events")
+        }
+        new_columns = {
+            "zone_id": "VARCHAR(100)",
+            "zone_name": "VARCHAR(150)",
+            "worker_id": "VARCHAR(100)",
+        }
+
+        with engine.begin() as connection:
+            for column_name, column_type in new_columns.items():
+                if column_name not in existing_columns:
+                    connection.exec_driver_sql(
+                        f"ALTER TABLE ppe_events ADD COLUMN {column_name} {column_type}"
+                    )
 
 
 def save_assessment(
@@ -185,8 +207,11 @@ def save_ppe_events(user_id, image_id, events):
                 event_id=event_id,
                 user_id=user_id,
                 image_id=image_id,
+                zone_id=event.get("zone_id"),
+                zone_name=event.get("zone_name"),
+                worker_id=event.get("worker_id"),
                 event_type=str(event.get("event_type", "PPE Violation")),
-                ppe_class=str(event.get("class", "Unknown")),
+                ppe_class=str(event.get("class") or event.get("ppe_class") or "Unknown"),
                 message=str(event.get("message", "Safety review required")),
                 confidence=float(event.get("confidence", 0) or 0),
                 timestamp=str(event.get("timestamp", "")),
@@ -217,6 +242,9 @@ def list_ppe_events(user_id, limit=100):
                 "event_id": row.event_id,
                 "user_id": row.user_id,
                 "image_id": row.image_id,
+                "zone_id": row.zone_id,
+                "zone_name": row.zone_name,
+                "worker_id": row.worker_id,
                 "event_type": row.event_type,
                 "class": row.ppe_class,
                 "message": row.message,
@@ -227,6 +255,125 @@ def list_ppe_events(user_id, limit=100):
             }
             for row in rows
         ]
+
+
+def get_zone_safety_analytics(user_id: int):
+    """Aggregate saved PPE events by the image-based zone assigned at detection."""
+    with SessionLocal() as session:
+        rows = (
+            session.query(PPEEvent)
+            .filter(PPEEvent.user_id == user_id)
+            .all()
+        )
+
+        grouped = {}
+        for row in rows:
+            key = row.zone_id or "unassigned"
+            item = grouped.setdefault(key, {
+                "zone_id": key,
+                "zone_name": row.zone_name or "Unassigned zone",
+                "violation_count": 0,
+                "images_with_violations": set(),
+                "ppe_classes": {},
+                "confidence_total": 0.0,
+            })
+            item["violation_count"] += 1
+            item["images_with_violations"].add(row.image_id)
+            item["ppe_classes"][row.ppe_class] = (
+                item["ppe_classes"].get(row.ppe_class, 0) + 1
+            )
+            item["confidence_total"] += float(row.confidence or 0)
+
+        zones = []
+        for item in grouped.values():
+            count = item["violation_count"]
+            zones.append({
+                "zone_id": item["zone_id"],
+                "zone_name": item["zone_name"],
+                "violation_count": count,
+                "images_with_violations": len(item["images_with_violations"]),
+                "ppe_classes": item["ppe_classes"],
+                "average_confidence": round(item["confidence_total"] / count, 3),
+            })
+
+        zones.sort(key=lambda item: item["violation_count"], reverse=True)
+        return {"total_events": len(rows), "zones": zones}
+
+
+def get_worker_safety_analytics(user_id: int):
+    """Aggregate only explicitly supplied worker IDs; never infer identities."""
+    with SessionLocal() as session:
+        rows = (
+            session.query(PPEEvent)
+            .filter(PPEEvent.user_id == user_id)
+            .all()
+        )
+
+        workers = {}
+        unassigned_events = 0
+        for row in rows:
+            if not row.worker_id:
+                unassigned_events += 1
+                continue
+
+            item = workers.setdefault(row.worker_id, {
+                "worker_id": row.worker_id,
+                "violation_count": 0,
+                "images": set(),
+                "ppe_classes": {},
+            })
+            item["violation_count"] += 1
+            item["images"].add(row.image_id)
+            item["ppe_classes"][row.ppe_class] = (
+                item["ppe_classes"].get(row.ppe_class, 0) + 1
+            )
+
+        result = [
+            {
+                "worker_id": item["worker_id"],
+                "violation_count": item["violation_count"],
+                "images_with_violations": len(item["images"]),
+                "ppe_classes": item["ppe_classes"],
+            }
+            for item in workers.values()
+        ]
+        result.sort(key=lambda item: item["violation_count"], reverse=True)
+
+        return {
+            "total_events": len(rows),
+            "identified_workers": len(result),
+            "unassigned_worker_events": unassigned_events,
+            "workers": result,
+            "note": (
+                "Only explicit worker IDs are grouped. Still images do not provide "
+                "reliable identity across separate uploads."
+            ),
+        }
+
+
+def get_repeated_violation_zones(user_id: int, minimum_events: int = 3, minimum_images: int = 2):
+    """Flag zones with repeated observations as review candidates, not proven accident sites."""
+    analytics = get_zone_safety_analytics(user_id)
+    candidates = []
+    for zone in analytics["zones"]:
+        if (
+            zone["violation_count"] >= minimum_events
+            and zone["images_with_violations"] >= minimum_images
+        ):
+            candidates.append({
+                **zone,
+                "indicator": "Repeated safety concerns",
+                "requires_human_review": True,
+            })
+
+    return {
+        "candidate_zone_count": len(candidates),
+        "zones": candidates,
+        "note": (
+            "Repeated PPE observations are screening indicators only; they do not "
+            "prove that an accident occurred or that a zone is inherently unsafe."
+        ),
+    }
 
 
 def list_notifications(user_id):

@@ -681,23 +681,46 @@ function AlertCenter({ alerts, unreadCount, refreshAlerts, token }) {
    WORKER SAFETY ANALYTICS
 ================================ */
 
-function WorkerSafetyAnalytics({ events, loading, error, refreshPpeEvents }) {
+function WorkerSafetyAnalytics({
+  events,
+  loading,
+  error,
+  refreshPpeEvents,
+  zoneAnalytics,
+  workerAnalytics,
+  repeatedZoneAnalytics,
+  analyticsLoading,
+  analyticsError,
+  refreshSafetyAnalytics,
+}) {
   const getClass = (event) =>
-    String(event.class || event.event_type || event.message || "").toLowerCase();
+    String(
+      event.class || event.ppe_class || event.event_type || event.message || ""
+    ).toLowerCase();
 
   const countFor = (terms) =>
-    events.filter((event) =>
-      terms.some((term) => getClass(event).includes(term))
-    ).length;
+    events.filter((event) => terms.some((term) => getClass(event).includes(term)))
+      .length;
 
   const confidenceValues = events
     .map((event) => Number(event.confidence))
-    .filter((value) => Number.isFinite(value));
+    .filter((value) => Number.isFinite(value) && value >= 0 && value <= 1);
 
   const averageConfidence = confidenceValues.length
-    ? confidenceValues.reduce((sum, value) => sum + value, 0) /
-      confidenceValues.length
+    ? confidenceValues.reduce((sum, value) => sum + value, 0) / confidenceValues.length
     : null;
+
+  const reviewCount = events.filter(
+    (event) => event.requires_human_review !== false
+  ).length;
+
+  const zones = Array.isArray(zoneAnalytics?.zones) ? zoneAnalytics.zones : [];
+  const workers = Array.isArray(workerAnalytics?.workers)
+    ? workerAnalytics.workers
+    : [];
+  const repeatedZones = Array.isArray(repeatedZoneAnalytics?.zones)
+    ? repeatedZoneAnalytics.zones
+    : [];
 
   const recentEvents = [...events]
     .sort(
@@ -711,131 +734,128 @@ function WorkerSafetyAnalytics({ events, loading, error, refreshPpeEvents }) {
     <>
       <PageHeader
         title="Worker Safety Analytics"
-        subtitle="A summary of saved PPE-related detection events for the signed-in user."
+        subtitle="PPE event history, zone indicators and worker records from saved assessments."
       />
 
       <section className="stats">
-        <StatCard
-          label="Total PPE Events"
-          value={events.length}
-          detail="Persisted event records"
-        />
-
-        <StatCard
-          label="Hardhat Concerns"
-          value={countFor(["hardhat", "helmet"])}
-          detail="Possible missing hardhat"
-        />
-
-        <StatCard
-          label="Safety Vest Concerns"
-          value={countFor(["safety vest", "vest"])}
-          detail="Possible missing vest"
-        />
-
-        <StatCard
-          label="Mask Concerns"
-          value={countFor(["mask"])}
-          detail="Possible missing mask"
-        />
+        <StatCard label="Total PPE Events" value={events.length} detail="Persisted event records" />
+        <StatCard label="Hardhat Concerns" value={countFor(["hardhat", "helmet"])} detail="Possible missing hardhat" />
+        <StatCard label="Safety Vest Concerns" value={countFor(["safety vest", "vest"])} detail="Possible missing vest" />
+        <StatCard label="Mask Concerns" value={countFor(["mask"])} detail="Possible missing mask" />
       </section>
 
       <section className="panel">
         <div className="panel-action-row">
-          <h2>Analytics Overview</h2>
-
-          <button
-            type="button"
-            onClick={refreshPpeEvents}
-            disabled={loading}
-          >
-            {loading ? "Refreshing..." : "↻ Refresh"}
+          <h2>Safety Analytics</h2>
+          <button type="button" onClick={() => { refreshPpeEvents(); refreshSafetyAnalytics(); }} disabled={loading || analyticsLoading}>
+            {loading || analyticsLoading ? "Refreshing..." : "↻ Refresh all"}
           </button>
         </div>
-
-        {error && <p className="error">{error}</p>}
-
-        <p>
-          Average detection confidence:{" "}
-          {averageConfidence === null
-            ? "Not available"
-            : `${(averageConfidence * 100).toFixed(1)}%`}
-        </p>
-
-        <p>
-          Events requiring human review:{" "}
-          {
-            events.filter(
-              (event) => event.requires_human_review !== false
-            ).length
-          }
-        </p>
-
-        <p className="note">
-          These metrics are based on saved AI-generated PPE event records.
-          They do not identify individual workers, prove a safety violation,
-          or represent worker-wise performance. A qualified person must review
-          each observation.
-        </p>
+        {(error || analyticsError) && <p className="error">{error || analyticsError}</p>}
+        <p>Average detection confidence: {averageConfidence === null ? "Not available" : `${(averageConfidence * 100).toFixed(1)}%`}</p>
+        <p>Events requiring human review: {reviewCount}</p>
+        <p>Saved event records: {zoneAnalytics?.total_events ?? events.length}</p>
       </section>
 
       <section className="panel">
-        <h2>Recent PPE Events</h2>
-
-        {loading && events.length === 0 ? (
-          <p>Loading saved PPE events...</p>
-        ) : events.length === 0 ? (
-          <p>
-            No PPE events have been saved for this account yet. Run a site
-            image assessment to generate events.
-          </p>
+        <h2>Zone-wise PPE Analytics</h2>
+        {analyticsLoading && <p>Loading zone analytics...</p>}
+        {!analyticsLoading && zones.length === 0 ? (
+          <p>No saved zone-level PPE events are available yet.</p>
         ) : (
-          recentEvents.map((event, index) => (
-            <div
-              className="detection"
-              key={
-                event.event_id ||
-                event.id ||
-                `${event.image_id || "event"}-${index}`
-              }
-            >
+          zones.map((zone) => (
+            <div className="detection" key={zone.zone_id || zone.zone_name}>
               <div>
-                <strong>
-                  {event.class || event.event_type || "PPE observation"}
-                </strong>
-
-                <p>
-                  {event.message ||
-                    "Potential PPE concern detected; manual review required."}
-                </p>
-
-                <p>
-                  Confidence:{" "}
-                  {Number.isFinite(Number(event.confidence))
-                    ? `${(Number(event.confidence) * 100).toFixed(1)}%`
-                    : "Not available"}
-                </p>
-
-                <p>Assessment ID: {event.image_id || "Not available"}</p>
-
-                <p>
-                  Review:{" "}
-                  {event.requires_human_review === false
-                    ? "Not flagged for review"
-                    : "Human review required"}
-                </p>
-
-                <p>
-                  {event.timestamp || event.created_at
-                    ? new Date(
-                        event.timestamp || event.created_at
-                      ).toLocaleString()
-                    : "Date unavailable"}
-                </p>
+                <strong>{zone.zone_name || zone.zone_id || "Unassigned zone"}</strong>
+                <p>Recorded PPE observations: {zone.violation_count ?? 0}</p>
+                <p>Images with observations: {zone.images_with_violations ?? 0}</p>
+                <p>Average confidence: {Number.isFinite(Number(zone.average_confidence)) ? `${(Number(zone.average_confidence) * 100).toFixed(1)}%` : "Not available"}</p>
+                <p>PPE classes: {Object.entries(zone.ppe_classes || {}).map(([name, count]) => `${name}: ${count}`).join(" · ") || "None"}</p>
               </div>
             </div>
           ))
         )}
+        <p className="note">Zone A/B/C are image-region estimates based on detection position, not verified physical construction-site zones.</p>
+      </section>
+
+      <section className="panel">
+        <h2>Worker Event Analytics</h2>
+        <div className="stats">
+          <StatCard label="Identified Workers" value={workerAnalytics?.identified_workers ?? 0} detail="Only explicitly supplied worker IDs" />
+          <StatCard label="Unassigned Worker Events" value={workerAnalytics?.unassigned_worker_events ?? events.length} detail="No reliable worker identity available" />
+        </div>
+        {workers.length ? workers.map((worker) => (
+          <div className="detection" key={worker.worker_id}>
+            <div>
+              <strong>Worker ID: {worker.worker_id}</strong>
+              <p>PPE observations: {worker.violation_count}</p>
+              <p>Images: {worker.images_with_violations}</p>
+            </div>
+          </div>
+        )) : <p>No identified worker records are available. Events remain unassigned until a trusted worker ID is supplied by an approved tracking system.</p>}
+        <p className="note">{workerAnalytics?.note || "Still images cannot reliably identify the same person across uploads. No worker identity is inferred."}</p>
+      </section>
+
+      <section className="panel">
+        <h2>Repeated Zone Risk Indicators</h2>
+        {repeatedZones.length ? repeatedZones.map((zone) => (
+          <div className="detection" key={zone.zone_id || zone.zone_name}>
+            <div>
+              <strong>{zone.zone_name || zone.zone_id}</strong>
+              <p>{zone.indicator || "Repeated safety concerns"}</p>
+              <p>{zone.violation_count} observations across {zone.images_with_violations} images</p>
+              <p>Human review required: {zone.requires_human_review ? "Yes" : "No"}</p>
+            </div>
+          </div>
+        )) : <p>No zones currently meet the repeated-observation screening threshold.</p>}
+        <p className="note">These are screening candidates based on repeated PPE observations, not confirmed accident-prone areas or proof that an accident occurred. {repeatedZoneAnalytics?.note || "Human review is required."}</p>
+      </section>
+
+      <section className="panel">
+        <h2>Behavior Tracking Status</h2>
+        <p><strong>Not available in the current image-only workflow.</strong></p>
+        <p>Static images can record PPE observations, but cannot establish movement, unsafe actions over time, near misses or consistent worker identity. This requires a separately validated tracking/video or time-stamped sensor pipeline.</p>
+        <p className="note">No behavior events or worker identities are fabricated by this prototype.</p>
+      </section>
+
+      <section className="panel">
+        <h2>Sample Cases & Recovery Guide</h2>
+        <div className="detection"><div>
+          <strong>Normal sample</strong>
+          <p>Input: person and required PPE labels detected, with no missing-PPE label.</p>
+          <p>Expected: no PPE violation event; assessment remains preliminary and requires visual review.</p>
+        </div></div>
+        <div className="detection"><div>
+          <strong>Unsafe sample</strong>
+          <p>Input: a confident NO-Hardhat or NO-Safety Vest detection.</p>
+          <p>Expected: PPE event is recorded, a review alert is generated, and the zone indicator updates when zone metadata is available.</p>
+        </div></div>
+        <div className="detection"><div>
+          <strong>Error and recovery</strong>
+          <p>Invalid file or unsupported format: show the validation error and retry with a JPG, PNG or WEBP image.</p>
+          <p>Backend/network failure: retain the selected image, show the error, restore service and retry the assessment.</p>
+        </div></div>
+        <p className="note">These are demo test scenarios and expected outcomes, not claims that the cases have already passed runtime testing.</p>
+      </section>
+
+      <section className="panel">
+        <h2>Recent PPE Events</h2>
+        {loading && events.length === 0 ? <p>Loading saved PPE events...</p> : events.length === 0 ? (
+          <p>No PPE events have been saved for this account yet. Run a site image assessment to generate events.</p>
+        ) : recentEvents.map((event, index) => (
+          <div className="detection" key={event.event_id || event.id || `${event.image_id || "event"}-${index}`}>
+            <div>
+              <strong>{event.class || event.event_type || "PPE observation"}</strong>
+              <p>{event.message || "Potential PPE concern detected; manual review required."}</p>
+              <p>Zone: {event.zone_name || event.zone_id || "Not available"}</p>
+              <p>Worker: {event.worker_id || "Unassigned"}</p>
+              <p>Confidence: {Number.isFinite(Number(event.confidence)) ? `${(Number(event.confidence) * 100).toFixed(1)}%` : "Not available"}</p>
+              <p>Assessment ID: {event.image_id || "Not available"}</p>
+              <p>Review: {event.requires_human_review === false ? "Not flagged for review" : "Human review required"}</p>
+              <p>{event.timestamp || event.created_at ? new Date(event.timestamp || event.created_at).toLocaleString() : "Date unavailable"}</p>
+            </div>
+          </div>
+        ))}
       </section>
     </>
   );
@@ -1154,6 +1174,11 @@ function App() {
   const [ppeEvents, setPpeEvents] = useState([]);
   const [ppeLoading, setPpeLoading] = useState(false);
   const [ppeError, setPpeError] = useState("");
+  const [zoneAnalytics, setZoneAnalytics] = useState(null);
+  const [workerAnalytics, setWorkerAnalytics] = useState(null);
+  const [repeatedZoneAnalytics, setRepeatedZoneAnalytics] = useState(null);
+  const [analyticsLoading, setAnalyticsLoading] = useState(false);
+  const [analyticsError, setAnalyticsError] = useState("");
 
   const navigate = useNavigate();
 
@@ -1184,6 +1209,43 @@ function App() {
 
     return data;
   }
+
+  async function refreshSafetyAnalytics() {
+    if (!token) return;
+    setAnalyticsLoading(true);
+    setAnalyticsError("");
+    try {
+      const headers = { Authorization: `Bearer ${token}` };
+      const endpoints = [
+        "/safety-analytics/zones",
+        "/safety-analytics/workers",
+        "/safety-analytics/accident-prone-zones",
+      ];
+      const responses = await Promise.all(
+        endpoints.map((endpoint) => fetch(`${API}${endpoint}`, { headers }))
+      );
+      const payloads = await Promise.all(
+        responses.map(async (response) => {
+          const data = await response.json().catch(() => ({}));
+          if (!response.ok) {
+            throw new Error(data.detail || `Analytics request failed (${response.status}).`);
+          }
+          return data;
+        })
+      );
+      setZoneAnalytics(payloads[0]);
+      setWorkerAnalytics(payloads[1]);
+      setRepeatedZoneAnalytics(payloads[2]);
+    } catch (err) {
+      setAnalyticsError(err.message || "Could not load safety analytics.");
+    } finally {
+      setAnalyticsLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    if (token) refreshSafetyAnalytics();
+  }, [token]);
 
   useEffect(() => {
     if (token) {
@@ -1294,7 +1356,7 @@ function App() {
         setProcessedImage("");
       }
 
-      await Promise.all([refreshAlerts(), refreshPpeEvents()]);
+      await Promise.all([refreshAlerts(), refreshPpeEvents(), refreshSafetyAnalytics()]);
 
       navigate("/reports");
     } catch (err) {
@@ -1325,6 +1387,10 @@ function App() {
     setUnreadCount(0);
     setPpeEvents([]);
     setPpeError("");
+    setZoneAnalytics(null);
+    setWorkerAnalytics(null);
+    setRepeatedZoneAnalytics(null);
+    setAnalyticsError("");
 
     navigate("/");
   }
@@ -1397,6 +1463,12 @@ function App() {
                 loading={ppeLoading}
                 error={ppeError}
                 refreshPpeEvents={refreshPpeEvents}
+                zoneAnalytics={zoneAnalytics}
+                workerAnalytics={workerAnalytics}
+                repeatedZoneAnalytics={repeatedZoneAnalytics}
+                analyticsLoading={analyticsLoading}
+                analyticsError={analyticsError}
+                refreshSafetyAnalytics={refreshSafetyAnalytics}
               />
             }
           />
@@ -1429,3 +1501,4 @@ function App() {
 }
 
 export default App;
+
