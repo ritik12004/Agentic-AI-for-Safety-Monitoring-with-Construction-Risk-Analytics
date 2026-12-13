@@ -691,15 +691,22 @@ def save_compliance_audits(user_id, image_id, checklist_results):
             raise
 
 
-def list_compliance_audits(user_id, limit=100):
+def list_compliance_audits(user_id, limit=100, image_id=None):
     """Return compliance audit records belonging to one user."""
     if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
         raise ValueError("limit must be a positive integer")
 
     with SessionLocal() as session:
+        query = session.query(ComplianceAudit).filter(
+            ComplianceAudit.user_id == user_id
+        )
+        if image_id is not None:
+            if not isinstance(image_id, str) or not image_id.strip():
+                raise ValueError("image_id must be non-empty text when supplied")
+            query = query.filter(ComplianceAudit.image_id == image_id.strip())
+
         rows = (
-            session.query(ComplianceAudit)
-            .filter(ComplianceAudit.user_id == user_id)
+            query
             .order_by(ComplianceAudit.created_at.desc())
             .limit(limit)
             .all()

@@ -1,4 +1,3 @@
-
 fastapi
 uvicorn[standard]
 python-multipart
@@ -13,3 +12,4 @@ pwdlib[argon2]
 google-genai
 pydantic
 pytest
+reportlab>=4.0

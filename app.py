@@ -35,6 +35,7 @@ from compliance_agent import run_compliance_agent
 from backend.app_safety import run_safety_graph
 from insurance_agent import run_insurance_agent
 from violation_claim_agent import run_violation_claim_documentation_agent
+from regulatory_reporting_agent import run_regulatory_reporting_agent
 
 from db import (
     init_db,
@@ -214,6 +215,16 @@ def require_admin(user=Depends(get_current_user)):
             detail="Admin access required."
         )
 
+    return user
+
+
+def require_admin_or_inspector(user=Depends(get_current_user)):
+    """Allow only authorized site roles to create or review incident records."""
+    if user["role"] not in {"admin", "inspector"}:
+        raise HTTPException(
+            status_code=403,
+            detail="Only Admin or Inspector accounts can add or edit these records.",
+        )
     return user
 
 
@@ -676,7 +687,7 @@ def get_my_compliance_audits(
 def review_my_compliance_audit(
     audit_id: str,
     data: ComplianceReviewRequest,
-    current_user=Depends(get_current_user),
+    current_user=Depends(require_admin_or_inspector),
 ):
     allowed_decisions = {
         "confirmed_violation",
@@ -712,6 +723,90 @@ def review_my_compliance_audit(
         "audit_id": audit_id,
         "reviewer_decision": data.decision,
     }
+
+
+@app.post("/regulatory-report/{image_id}")
+def generate_my_regulatory_report(
+    image_id: str,
+    jurisdiction: str | None = None,
+    industry: str = "construction",
+    organization_policy: str | None = None,
+    current_user=Depends(get_current_user),
+):
+    # Fetch only the logged-in user's compliance audit records.
+    image_audits = list_compliance_audits(
+        user_id=current_user["id"],
+        image_id=image_id,
+        limit=500,
+    )
+
+    if not image_audits:
+        raise HTTPException(
+            status_code=404,
+            detail="No compliance audit records found for this assessment.",
+        )
+
+    # Reconstruct checklist results from saved audit records.
+    checklist_results = [
+        {
+            "check_id": audit["check_id"],
+            "title": audit["policy_title"],
+            "status": audit["status"],
+            "evidence": audit.get("evidence") or [],
+            "requires_human_review": True,
+        }
+        for audit in image_audits
+    ]
+
+    # Identify checks that require further human review.
+    review_required_audits = [
+        audit
+        for audit in image_audits
+        if str(audit.get("status", "")).strip().lower()
+        == "review required"
+    ]
+
+    # Build possible concerns from the saved checklist results.
+    possible_concerns = [
+        {
+            "type": "possible_policy_concern",
+            "check_id": audit["check_id"],
+            "message": audit["policy_title"],
+            "requires_human_review": True,
+        }
+        for audit in review_required_audits
+    ]
+
+    has_review_required = len(review_required_audits) > 0
+
+    compliance_result = {
+        "agent": "Compliance Agent",
+        "status": (
+            "Review Required"
+            if has_review_required
+            else "No Issues Detected"
+        ),
+        "checklist_results": checklist_results,
+        "possible_concerns": possible_concerns,
+    }
+
+    try:
+        report = run_regulatory_reporting_agent(
+            image_id=image_id,
+            compliance_result=compliance_result,
+            compliance_audits=image_audits,
+            jurisdiction=jurisdiction,
+            industry=industry,
+            organization_policy=organization_policy,
+        )
+
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=str(exc),
+        ) from exc
+
+    return report
 
 
 # --------------------------------------------------
@@ -750,8 +845,12 @@ def get_result(
 def _require_owned_assessment(image_id: str, user_id: int):
     if not image_id.isalnum():
         raise HTTPException(status_code=400, detail="Invalid assessment ID.")
-    owned_audits = list_compliance_audits(user_id=user_id, limit=500)
-    if not any(row.get("image_id") == image_id for row in owned_audits):
+    owned_audits = list_compliance_audits(
+        user_id=user_id,
+        image_id=image_id,
+        limit=1,
+    )
+    if not owned_audits:
         raise HTTPException(status_code=404, detail="Assessment not found for this account.")
 
 
@@ -768,7 +867,7 @@ def get_my_insurance_incident(
 def save_my_insurance_incident(
     image_id: str,
     data: InsuranceIncidentRequest,
-    current_user=Depends(get_current_user),
+    current_user=Depends(require_admin_or_inspector),
 ):
     _require_owned_assessment(image_id, current_user["id"])
     values = data.model_dump()

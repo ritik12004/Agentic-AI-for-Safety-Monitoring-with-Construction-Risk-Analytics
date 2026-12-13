@@ -905,7 +905,7 @@ function formatINR(value) {
   }).format(amount);
 }
 
-function InsuranceClaimsPage({ result, token }) {
+function InsuranceClaimsPage({ result, token, user }) {
   const [audits, setAudits] = useState([]);
   const [auditLoading, setAuditLoading] = useState(false);
   const [auditError, setAuditError] = useState("");
@@ -917,6 +917,10 @@ function InsuranceClaimsPage({ result, token }) {
   const [incidentMessage, setIncidentMessage] = useState("");
   const [incidentError, setIncidentError] = useState("");
   const [pdfLoading, setPdfLoading] = useState(false);
+  const [regulatoryReport, setRegulatoryReport] = useState(null);
+  const [regulatoryLoading, setRegulatoryLoading] = useState(false);
+  const [regulatoryError, setRegulatoryError] = useState("");
+  const canEditRecords = ["admin", "inspector"].includes(user?.role);
   const emptyIncident = {
     worker_name: "", worker_id: "", incident_type: "", incident_date: "",
     location: "", description: "", injury_type: "", injury_severity: "",
@@ -1061,6 +1065,28 @@ function InsuranceClaimsPage({ result, token }) {
     }
   }
 
+  async function generateRegulatoryReport() {
+    if (!selectedImageId) return;
+    setRegulatoryLoading(true);
+    setRegulatoryError("");
+    setRegulatoryReport(null);
+    try {
+      const response = await fetch(`${API}/regulatory-report/${selectedImageId}`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(data.detail || "Could not generate regulatory report.");
+      }
+      setRegulatoryReport(data);
+    } catch (err) {
+      setRegulatoryError(err.message || "Could not generate regulatory report.");
+    } finally {
+      setRegulatoryLoading(false);
+    }
+  }
+
   async function reviewAudit(auditId, decision) {
     setBusyAudit(auditId);
     setAuditError("");
@@ -1147,7 +1173,9 @@ function InsuranceClaimsPage({ result, token }) {
           </select>
         </label>
         {!selectedImageId && <p className="note">Run an assessment first to select an Assessment ID.</p>}
-        {incidentLoading ? <p>Loading saved incident details...</p> : (
+        {!canEditRecords ? (
+          <p className="note">Incident and financial details are read-only for this account. Only Admin or Inspector accounts can add or edit these records.</p>
+        ) : incidentLoading ? <p>Loading saved incident details...</p> : (
           <form onSubmit={saveIncident}>
             <h3>Worker Details</h3>
             <div className="stats">
@@ -1304,17 +1332,19 @@ function InsuranceClaimsPage({ result, token }) {
                 ) : <p>Evidence: No supporting detection recorded.</p>}
                 {audit.reviewer_remarks && <p>Reviewer remarks: {audit.reviewer_remarks}</p>}
                 {(!audit.reviewer_decision || audit.reviewer_decision === "pending") ? (
-                  <>
-                    <label className="environment-field">
-                      Review remarks
-                      <input value={remarks[id] || ""} onChange={(e) => setRemarks((old) => ({ ...old, [id]: e.target.value }))} placeholder="Add reviewer remarks (optional)" maxLength={1000} />
-                    </label>
-                    {id && <div className="panel-action-row">
-                      <button type="button" disabled={Boolean(busyAudit)} onClick={() => reviewAudit(id, "confirmed_violation")}>{busyAudit === id ? "Saving..." : "Confirm concern"}</button>
-                      <button type="button" disabled={Boolean(busyAudit)} onClick={() => reviewAudit(id, "not_a_violation")}>{busyAudit === id ? "Saving..." : "Not a violation"}</button>
-                      <button type="button" disabled={Boolean(busyAudit)} onClick={() => reviewAudit(id, "needs_more_evidence")}>{busyAudit === id ? "Saving..." : "Need more evidence"}</button>
-                    </div>}
-                  </>
+                  canEditRecords ? (
+                    <>
+                      <label className="environment-field">
+                        Review remarks
+                        <input value={remarks[id] || ""} onChange={(e) => setRemarks((old) => ({ ...old, [id]: e.target.value }))} placeholder="Add reviewer remarks (optional)" maxLength={1000} />
+                      </label>
+                      {id && <div className="panel-action-row">
+                        <button type="button" disabled={Boolean(busyAudit)} onClick={() => reviewAudit(id, "confirmed_violation")}>{busyAudit === id ? "Saving..." : "Confirm concern"}</button>
+                        <button type="button" disabled={Boolean(busyAudit)} onClick={() => reviewAudit(id, "not_a_violation")}>{busyAudit === id ? "Saving..." : "Not a violation"}</button>
+                        <button type="button" disabled={Boolean(busyAudit)} onClick={() => reviewAudit(id, "needs_more_evidence")}>{busyAudit === id ? "Saving..." : "Need more evidence"}</button>
+                      </div>}
+                    </>
+                  ) : <p className="note">Human review actions are available to Admin and Inspector accounts only.</p>
                 ) : (
                   <p className="note">Review decision saved. No further action is available for this record.</p>
                 )}
@@ -1323,6 +1353,40 @@ function InsuranceClaimsPage({ result, token }) {
           );
         })}
         <p className="note">Only an authorized reviewer should record a decision after checking the original image and applicable requirements. An automated checklist result alone is not proof of a legal violation.</p>
+      </section>
+
+      <section className="panel">
+        <div className="panel-action-row">
+          <h2>Regulatory & Policy Evidence Report</h2>
+          <button type="button" onClick={generateRegulatoryReport} disabled={!selectedImageId || regulatoryLoading}>
+            {regulatoryLoading ? "Generating..." : "Generate Draft Report"}
+          </button>
+        </div>
+        <p className="note">Generates a draft from the saved checklist and audit trail. It does not identify laws, certify compliance, or replace legal review.</p>
+        {regulatoryError && <p className="error">{regulatoryError}</p>}
+        {regulatoryReport && (
+          <>
+            <div className="stats">
+              <StatCard label="Report Status" value="Draft" detail={regulatoryReport.status || "Pending human review"} />
+              <StatCard label="Checklist Items" value={regulatoryReport.compliance_overview?.check_count ?? 0} detail="Configured checks" />
+              <StatCard label="Possible Concerns" value={regulatoryReport.compliance_overview?.possible_concern_count ?? 0} detail="Require verification" />
+              <StatCard label="Audit Records" value={regulatoryReport.evidence_audit_trail?.audit_record_count ?? 0} detail="Evidence-linked records" />
+            </div>
+            <p>Report ID: {regulatoryReport.report_id}</p>
+            <p>Generated: {regulatoryReport.generated_at ? new Date(regulatoryReport.generated_at).toLocaleString() : "Not available"}</p>
+            <h3>Checklist Results</h3>
+            {(regulatoryReport.compliance_overview?.checklist_results || []).map((item, index) => (
+              <div className="detection" key={item.check_id || index}>
+                <div><strong>{item.title || item.check_id || "Checklist item"}</strong><p>Status: {item.status || "Not assessed"}</p><p>Evidence items: {item.evidence?.length ?? 0}</p></div>
+              </div>
+            ))}
+            <h3>Reviewer Summary</h3>
+            <p>Confirmed violations: {regulatoryReport.evidence_audit_trail?.confirmed_by_reviewer ?? 0}</p>
+            <p>Marked not a violation: {regulatoryReport.evidence_audit_trail?.marked_not_a_violation ?? 0}</p>
+            <p>Awaiting review: {regulatoryReport.evidence_audit_trail?.awaiting_review ?? 0}</p>
+            <ul>{(regulatoryReport.limitations || []).map((item, index) => <li key={index}>{item}</li>)}</ul>
+          </>
+        )}
       </section>
 
       <section className="panel">
@@ -2151,7 +2215,7 @@ function App() {
 
           <Route
             path="/milestone-3"
-            element={<InsuranceClaimsPage result={result} token={token} />}
+            element={<InsuranceClaimsPage result={result} token={token} user={user} />}
           />
 
 
