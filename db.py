@@ -1,10 +1,11 @@
-
 import os
+from collections.abc import Mapping
 from datetime import datetime, timezone
+from uuid import uuid4
 
 from sqlalchemy import (
     JSON, Boolean, DateTime, Float, ForeignKey,
-    Integer, String, create_engine, inspect
+    Integer, String, Text, UniqueConstraint, create_engine, inspect
 )
 from sqlalchemy.orm import (
     DeclarativeBase, Mapped, mapped_column, sessionmaker
@@ -61,6 +62,30 @@ class Assessment(Base):
     environmental_findings: Mapped[list] = mapped_column(JSON, default=list)
 
 
+class InsuranceIncident(Base):
+    __tablename__ = "insurance_incidents"
+    __table_args__ = (UniqueConstraint("user_id", "image_id", name="uq_insurance_incident_user_image"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True, nullable=False)
+    image_id: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    worker_name: Mapped[str | None] = mapped_column(String(150), nullable=True)
+    worker_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    incident_type: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    incident_date: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    location: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    injury_type: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    injury_severity: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    repair_cost: Mapped[float | None] = mapped_column(Float, nullable=True)
+    medical_expenses: Mapped[float | None] = mapped_column(Float, nullable=True)
+    interruption_loss: Mapped[float | None] = mapped_column(Float, nullable=True)
+    third_party_liability: Mapped[float | None] = mapped_column(Float, nullable=True)
+    other_expenses: Mapped[float | None] = mapped_column(Float, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+
 class Notification(Base):
     __tablename__ = "notifications"
 
@@ -108,6 +133,58 @@ class PPEEvent(Base):
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
         index=True,
+    )
+
+
+# Milestone 3: Compliance Evidence & Audit Trail
+class ComplianceAudit(Base):
+    __tablename__ = "compliance_audits"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    audit_id: Mapped[str] = mapped_column(
+        String(100), unique=True, index=True, nullable=False
+    )
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id"), index=True, nullable=False
+    )
+    image_id: Mapped[str] = mapped_column(
+        String(64), index=True, nullable=False
+    )
+    check_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    policy_title: Mapped[str] = mapped_column(String(200), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(32), default="Not Assessed", nullable=False
+    )
+    evidence: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    reviewer_decision: Mapped[str | None] = mapped_column(
+        String(40), nullable=True
+    )
+    reviewer_remarks: Mapped[str | None] = mapped_column(
+        String(1000), nullable=True
+    )
+    reviewer_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        index=True,
+    )
+    reviewed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
+class InspectorSiteAssignment(Base):
+    __tablename__ = "inspector_site_assignments"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    inspector_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id"), index=True, nullable=False
+    )
+    site_name: Mapped[str] = mapped_column(String(150), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )
 
 
@@ -161,6 +238,62 @@ def save_assessment(
     with SessionLocal() as session:
         session.add(row)
         session.commit()
+
+
+def _insurance_incident_to_dict(row):
+    if row is None:
+        return None
+    return {
+        "image_id": row.image_id,
+        "worker_name": row.worker_name,
+        "worker_id": row.worker_id,
+        "incident_type": row.incident_type,
+        "incident_date": row.incident_date,
+        "location": row.location,
+        "description": row.description,
+        "injury_type": row.injury_type,
+        "injury_severity": row.injury_severity,
+        "repair_cost": row.repair_cost,
+        "medical_expenses": row.medical_expenses,
+        "interruption_loss": row.interruption_loss,
+        "third_party_liability": row.third_party_liability,
+        "other_expenses": row.other_expenses,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+    }
+
+
+def get_insurance_incident(user_id, image_id):
+    with SessionLocal() as session:
+        row = session.query(InsuranceIncident).filter(
+            InsuranceIncident.user_id == user_id,
+            InsuranceIncident.image_id == image_id,
+        ).first()
+        return _insurance_incident_to_dict(row)
+
+
+def save_insurance_incident(user_id, image_id, values):
+    allowed = {
+        "worker_name", "worker_id", "incident_type", "incident_date",
+        "location", "description", "injury_type", "injury_severity",
+        "repair_cost", "medical_expenses", "interruption_loss",
+        "third_party_liability", "other_expenses",
+    }
+    clean_values = {key: values.get(key) for key in allowed}
+    with SessionLocal() as session:
+        row = session.query(InsuranceIncident).filter(
+            InsuranceIncident.user_id == user_id,
+            InsuranceIncident.image_id == image_id,
+        ).first()
+        if row is None:
+            row = InsuranceIncident(user_id=user_id, image_id=image_id)
+            session.add(row)
+        for key, value in clean_values.items():
+            setattr(row, key, value)
+        row.updated_at = datetime.now(timezone.utc)
+        session.commit()
+        session.refresh(row)
+        return _insurance_incident_to_dict(row)
 
 
 def save_notifications(user_id, image_id, alerts):
@@ -502,3 +635,202 @@ def ensure_admin_account():
             )
             session.add(admin)
             session.commit()
+
+
+# ---------------- Milestone 3: Compliance Audit Functions ----------------
+
+def save_compliance_audits(user_id, image_id, checklist_results):
+    """Persist checklist results and their supporting detection evidence."""
+    if not isinstance(checklist_results, list):
+        raise ValueError("checklist_results must be a list")
+
+    records = []
+    with SessionLocal() as session:
+        try:
+            for item in checklist_results:
+                if not isinstance(item, Mapping):
+                    raise ValueError("Each checklist result must be a dictionary")
+
+                check_id = item.get("check_id")
+                title = item.get("title")
+                status = item.get("status", "Not Assessed")
+                evidence = item.get("evidence", [])
+
+                if not isinstance(check_id, str) or not check_id.strip():
+                    raise ValueError("Every checklist result needs a check_id")
+                if not isinstance(title, str) or not title.strip():
+                    raise ValueError("Every checklist result needs a title")
+                if not isinstance(status, str) or not status.strip():
+                    raise ValueError("Checklist status must be non-empty text")
+                if not isinstance(evidence, list):
+                    raise ValueError("Evidence must be a list")
+
+                record = ComplianceAudit(
+                    audit_id=str(uuid4()),
+                    user_id=user_id,
+                    image_id=image_id,
+                    check_id=check_id.strip(),
+                    policy_title=title.strip(),
+                    status=status.strip(),
+                    evidence=evidence,
+                )
+                session.add(record)
+                records.append(record)
+
+            session.commit()
+            return [
+                {
+                    "audit_id": record.audit_id,
+                    "check_id": record.check_id,
+                    "status": record.status,
+                }
+                for record in records
+            ]
+        except Exception:
+            session.rollback()
+            raise
+
+
+def list_compliance_audits(user_id, limit=100):
+    """Return compliance audit records belonging to one user."""
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise ValueError("limit must be a positive integer")
+
+    with SessionLocal() as session:
+        rows = (
+            session.query(ComplianceAudit)
+            .filter(ComplianceAudit.user_id == user_id)
+            .order_by(ComplianceAudit.created_at.desc())
+            .limit(limit)
+            .all()
+        )
+
+        return [
+            {
+                "audit_id": row.audit_id,
+                "image_id": row.image_id,
+                "check_id": row.check_id,
+                "policy_title": row.policy_title,
+                "status": row.status,
+                "evidence": row.evidence,
+                "reviewer_decision": row.reviewer_decision,
+                "reviewer_remarks": row.reviewer_remarks,
+                "reviewer_user_id": row.reviewer_user_id,
+                "created_at": row.created_at.isoformat(),
+                "reviewed_at": (
+                    row.reviewed_at.isoformat() if row.reviewed_at else None
+                ),
+            }
+            for row in rows
+        ]
+
+
+def review_compliance_audit(
+    user_id, audit_id, decision, remarks=None, reviewer_user_id=None
+):
+    """Save a human review decision for an audit owned by user_id."""
+    allowed_decisions = {
+        "confirmed_violation",
+        "not_a_violation",
+        "needs_more_evidence",
+    }
+    if decision not in allowed_decisions:
+        raise ValueError(
+            "decision must be confirmed_violation, not_a_violation, "
+            "or needs_more_evidence"
+        )
+    if remarks is not None and not isinstance(remarks, str):
+        raise ValueError("remarks must be text or None")
+
+    with SessionLocal() as session:
+        row = (
+            session.query(ComplianceAudit)
+            .filter(
+                ComplianceAudit.audit_id == audit_id,
+                ComplianceAudit.user_id == user_id,
+            )
+            .first()
+        )
+        if row is None:
+            return False
+
+        row.reviewer_decision = decision
+        row.reviewer_remarks = remarks.strip() if remarks else None
+        row.reviewer_user_id = reviewer_user_id
+        row.reviewed_at = datetime.now(timezone.utc)
+        session.commit()
+        return True
+
+
+def list_inspectors():
+    with SessionLocal() as session:
+        users = (
+            session.query(User)
+            .filter(User.role == "inspector")
+            .order_by(User.name)
+            .all()
+        )
+        result = []
+        for user in users:
+            sites = [
+                row.site_name
+                for row in session.query(InspectorSiteAssignment)
+                .filter(InspectorSiteAssignment.inspector_id == user.id)
+                .all()
+            ]
+            result.append({
+                "id": user.id,
+                "name": user.name,
+                "email": user.email,
+                "role": user.role,
+                "sites": sites,
+                "is_active": user.is_active,
+            })
+        return result
+
+
+def set_inspector_status(inspector_id: int, is_active: bool):
+    with SessionLocal() as session:
+        user = (
+            session.query(User)
+            .filter(User.id == inspector_id, User.role == "inspector")
+            .first()
+        )
+        if user is None:
+            return None
+
+        user.is_active = bool(is_active)
+        session.commit()
+        session.refresh(user)
+
+        sites = [
+            row.site_name
+            for row in session.query(InspectorSiteAssignment)
+            .filter(InspectorSiteAssignment.inspector_id == user.id)
+            .all()
+        ]
+        return {
+            "id": user.id,
+            "name": user.name,
+            "email": user.email,
+            "role": user.role,
+            "sites": sites,
+            "is_active": user.is_active,
+        }
+
+
+def create_inspector(name: str, email: str, password: str, sites: list[str]):
+    normalized_email = email.lower().strip()
+    clean_sites = list(dict.fromkeys(site.strip() for site in sites if site.strip()))
+    if not clean_sites:
+        raise ValueError("Assign at least one construction site.")
+    with SessionLocal() as session:
+        if session.query(User).filter(User.email == normalized_email).first():
+            raise ValueError("An account with this email already exists.")
+        user = User(name=name.strip(), email=normalized_email, password_hash=password_hash.hash(password), role="inspector", is_active=True)
+        session.add(user)
+        session.flush()
+        for site in clean_sites:
+            session.add(InspectorSiteAssignment(inspector_id=user.id, site_name=site))
+        session.commit()
+        return {"id": user.id, "name": user.name, "email": user.email, "role": user.role, "sites": clean_sites}

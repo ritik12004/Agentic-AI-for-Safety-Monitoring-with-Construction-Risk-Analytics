@@ -5,6 +5,7 @@ import {
   Route,
   Routes,
   useNavigate,
+  useLocation,
 } from "react-router-dom";
 import "./App.css";
 
@@ -99,7 +100,7 @@ function Login({ onLogin }) {
         <p className="login-description">
           {mode === "login"
             ? "Sign in to access your construction site monitoring dashboard."
-            : "Create a user account to access Suraksha."}
+            : "Create a Site Inspector account to access your assigned construction site workspace."}
         </p>
 
         {mode === "signup" && (
@@ -181,6 +182,9 @@ function Login({ onLogin }) {
 ================================ */
 
 function Sidebar({ onLogout, user, unreadCount }) {
+  const location = useLocation();
+  const isAdministrativeView = location.pathname.startsWith("/admin");
+
   const links = [
     { to: "/", label: "Dashboard", icon: "▦" },
     { to: "/monitoring", label: "Site Monitoring", icon: "⌕" },
@@ -188,6 +192,7 @@ function Sidebar({ onLogout, user, unreadCount }) {
     { to: "/worker-safety", label: "Worker Safety Analytics", icon: "▥" },
     { to: "/compliance", label: "Safety & Compliance", icon: "✓" },
     { to: "/reports", label: "Assessment Results", icon: "▤" },
+    { to: "/milestone-3", label: "Insurance & Claims", icon: "₹" },
   ];
 
   return (
@@ -200,38 +205,65 @@ function Sidebar({ onLogout, user, unreadCount }) {
         </div>
       </div>
 
-      <p className="sidebar-label">WORKSPACE</p>
-
-      <nav className="sidebar-nav">
-        {links.map((link) => (
-          <NavLink
-            key={link.to}
-            to={link.to}
-            end={link.to === "/"}
-            className={({ isActive }) =>
-              isActive ? "nav-link active" : "nav-link"
-            }
-          >
-            <span>{link.icon}</span>
-            {link.label}
-
-            {link.to === "/alerts" && unreadCount > 0 && (
-              <span className="alert-count">{unreadCount}</span>
+      {isAdministrativeView && user?.role === "admin" ? (
+        <>
+          <p className="sidebar-label">ADMINISTRATIVE</p>
+          <nav className="sidebar-nav">
+            <NavLink
+              to="/admin/inspectors"
+              className={({ isActive }) => isActive ? "nav-link active" : "nav-link"}
+            >
+              <span>♙</span>
+              Manage Inspectors
+            </NavLink>
+            <NavLink to="/" end className="nav-link">
+              <span>←</span>
+              Back to Workspace
+            </NavLink>
+          </nav>
+        </>
+      ) : (
+        <>
+          <p className="sidebar-label">WORKSPACE</p>
+          <nav className="sidebar-nav">
+            {links.map((link) => (
+              <NavLink
+                key={link.to}
+                to={link.to}
+                end={link.to === "/"}
+                className={({ isActive }) =>
+                  isActive ? "nav-link active" : "nav-link"
+                }
+              >
+                <span>{link.icon}</span>
+                {link.label}
+                {link.to === "/alerts" && unreadCount > 0 && (
+                  <span className="alert-count">{unreadCount}</span>
+                )}
+              </NavLink>
+            ))}
+            {user?.role === "admin" && (
+              <NavLink
+                to="/admin/inspectors"
+                className={({ isActive }) => isActive ? "nav-link active" : "nav-link"}
+              >
+                <span>⚙</span>
+                Administrative
+              </NavLink>
             )}
-          </NavLink>
-        ))}
-      </nav>
+          </nav>
+        </>
+      )}
 
       <div className="sidebar-bottom">
         <div className="admin-profile">
           <div className="avatar">
             {(user?.name || user?.role || "U").charAt(0).toUpperCase()}
           </div>
-
           <div className="admin-details">
             <strong>{user?.name || user?.email || "User"}</strong>
             <p>
-              {user?.role === "admin" ? "Administrator" : "Standard user"}
+              {user?.role === "admin" ? "Administrative" : user?.role === "inspector" ? "Site Inspector" : "User"}
             </p>
           </div>
         </div>
@@ -334,9 +366,6 @@ function Dashboard({ result, unreadCount }) {
             Open Site Monitoring →
           </NavLink>
 
-          <NavLink className="page-action" to="/alerts">
-            Open Smart Alert Center →
-          </NavLink>
         </div>
       </section>
 
@@ -861,6 +890,509 @@ function WorkerSafetyAnalytics({
   );
 }
 
+
+/* ================================
+   MILESTONE 3: INSURANCE & CLAIMS
+================================ */
+
+function formatINR(value) {
+  const amount = Number(value);
+  if (!Number.isFinite(amount)) return "Not available";
+  return new Intl.NumberFormat("en-IN", {
+    style: "currency",
+    currency: "INR",
+    maximumFractionDigits: 2,
+  }).format(amount);
+}
+
+function InsuranceClaimsPage({ result, token }) {
+  const [audits, setAudits] = useState([]);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditError, setAuditError] = useState("");
+  const [remarks, setRemarks] = useState({});
+  const [busyAudit, setBusyAudit] = useState("");
+  const [selectedImageId, setSelectedImageId] = useState(result?.image_id || "");
+  const [incidentLoading, setIncidentLoading] = useState(false);
+  const [incidentSaving, setIncidentSaving] = useState(false);
+  const [incidentMessage, setIncidentMessage] = useState("");
+  const [incidentError, setIncidentError] = useState("");
+  const [pdfLoading, setPdfLoading] = useState(false);
+  const emptyIncident = {
+    worker_name: "", worker_id: "", incident_type: "", incident_date: "",
+    location: "", description: "", injury_type: "", injury_severity: "",
+    repair_cost: "", medical_expenses: "", interruption_loss: "",
+    third_party_liability: "", other_expenses: "",
+  };
+  const [incident, setIncident] = useState(emptyIncident);
+  const insurance = result?.insurance_assessment;
+  const exposure = insurance?.exposure_assessment;
+  const documentation = result?.violation_claim_documentation;
+
+  async function refreshAudits() {
+    setAuditLoading(true);
+    setAuditError("");
+    try {
+      const response = await fetch(`${API}/compliance-audits`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.detail || "Could not load compliance audit records.");
+      setAudits(Array.isArray(data.audits) ? data.audits : []);
+    } catch (err) {
+      setAuditError(err.message || "Could not load audit records.");
+    } finally {
+      setAuditLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    refreshAudits();
+  }, [token]);
+
+  useEffect(() => {
+    if (result?.image_id) setSelectedImageId(result.image_id);
+  }, [result?.image_id]);
+
+  useEffect(() => {
+    if (!selectedImageId && audits.length > 0) {
+      setSelectedImageId(audits[0].image_id || "");
+    }
+  }, [audits, selectedImageId]);
+
+  useEffect(() => {
+    if (!selectedImageId || !token) {
+      setIncident(emptyIncident);
+      return;
+    }
+
+    let cancelled = false;
+    async function loadIncident() {
+      setIncidentLoading(true);
+      setIncidentError("");
+      setIncidentMessage("");
+      try {
+        const response = await fetch(`${API}/insurance/incidents/${selectedImageId}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.detail || "Could not load incident details.");
+        const saved = data.incident || {};
+        if (!cancelled) {
+          setIncident({
+            ...emptyIncident,
+            ...Object.fromEntries(Object.entries(saved).map(([key, value]) => [key, value == null ? "" : String(value)])),
+          });
+        }
+      } catch (err) {
+        if (!cancelled) setIncidentError(err.message || "Could not load incident details.");
+      } finally {
+        if (!cancelled) setIncidentLoading(false);
+      }
+    }
+    loadIncident();
+    return () => { cancelled = true; };
+  }, [selectedImageId, token]);
+
+  function updateIncident(field, value) {
+    setIncident((current) => ({ ...current, [field]: value }));
+  }
+
+  async function saveIncident(event) {
+    event.preventDefault();
+    if (!selectedImageId) {
+      setIncidentError("Select an assessment before saving incident details.");
+      return;
+    }
+    setIncidentSaving(true);
+    setIncidentError("");
+    setIncidentMessage("");
+    const moneyFields = ["repair_cost", "medical_expenses", "interruption_loss", "third_party_liability", "other_expenses"];
+    const payload = { ...incident };
+    moneyFields.forEach((field) => {
+      payload[field] = incident[field].trim() === "" ? null : Number(incident[field]);
+    });
+    Object.keys(payload).forEach((field) => {
+      if (!moneyFields.includes(field)) payload[field] = payload[field].trim() || null;
+    });
+    try {
+      const response = await fetch(`${API}/insurance/incidents/${selectedImageId}`, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.detail || "Could not save incident details.");
+      setIncidentMessage("Incident and financial details saved successfully.");
+    } catch (err) {
+      setIncidentError(err.message || "Could not save incident details.");
+    } finally {
+      setIncidentSaving(false);
+    }
+  }
+
+  async function downloadIncidentPdf() {
+    if (!selectedImageId) return;
+    setPdfLoading(true);
+    setIncidentError("");
+    try {
+      const response = await fetch(`${API}/reports/${selectedImageId}/pdf`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(data.detail || "Could not generate PDF report.");
+      }
+      const blob = await response.blob();
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `suraksha-incident-${selectedImageId}.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (err) {
+      setIncidentError(err.message || "Could not download PDF report.");
+    } finally {
+      setPdfLoading(false);
+    }
+  }
+
+  async function reviewAudit(auditId, decision) {
+    setBusyAudit(auditId);
+    setAuditError("");
+    try {
+      const response = await fetch(`${API}/compliance-audits/${auditId}/review`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ decision, remarks: remarks[auditId] || "" }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.detail || "Could not save audit review.");
+      await refreshAudits();
+    } catch (err) {
+      setAuditError(err.message || "Could not save audit review.");
+    } finally {
+      setBusyAudit("");
+    }
+  }
+
+  const factors = Array.isArray(insurance?.insurance_risk?.risk_factors)
+    ? insurance.insurance_risk.risk_factors : [];
+  const components = exposure?.components && typeof exposure.components === "object"
+    ? Object.entries(exposure.components) : [];
+  const evidence = insurance?.evidence_summary || {};
+  const limitations = Array.isArray(insurance?.limitations) ? insurance.limitations : [];
+  const auditRows = audits.length ? audits : (Array.isArray(result?.compliance_audits) ? result.compliance_audits : []);
+  const expenseLabels = [
+    ["repair_cost", "Repair / equipment cost"],
+    ["medical_expenses", "Medical expenses"],
+    ["interruption_loss", "Business interruption loss"],
+    ["third_party_liability", "Third-party costs / liability"],
+    ["other_expenses", "Other expenses"],
+  ];
+  const suppliedExpenseValues = expenseLabels
+    .map(([field]) => incident[field].trim() === "" ? null : Number(incident[field]))
+    .filter((value) => value !== null && Number.isFinite(value));
+  const suppliedCostSubtotal = suppliedExpenseValues.length
+    ? suppliedExpenseValues.reduce((total, value) => total + value, 0)
+    : null;
+
+  return (
+    <>
+      <PageHeader
+        title="Insurance & Claims Intelligence"
+        subtitle="Review prototype insurance risk, financial exposure inputs and compliance evidence."
+      />
+
+      <section className="panel">
+        <h2>Insurance Risk Assessment</h2>
+        {!insurance ? (
+          <>
+            <p>No insurance assessment is available in this browser session yet.</p>
+            <NavLink className="page-action" to="/monitoring">Run a site assessment →</NavLink>
+          </>
+        ) : (
+          <>
+            <div className="stats">
+              <StatCard label="Insurance Risk Score" value={`${insurance.insurance_risk?.risk_score ?? "—"}/100`} detail={insurance.insurance_risk?.risk_level || "Risk level unavailable"} />
+              <StatCard label="Incident Severity" value={insurance.incident_assessment?.severity || "—"} detail={insurance.incident_assessment?.incident_type || "Incident type unavailable"} />
+              <StatCard label="Financial Exposure" value={typeof exposure?.estimated_exposure === "number" ? formatINR(exposure.estimated_exposure) : suppliedCostSubtotal !== null ? formatINR(suppliedCostSubtotal) : "Not available"} detail={typeof exposure?.estimated_exposure === "number" ? (exposure?.status || "Agent estimate") : suppliedCostSubtotal !== null ? "Supplied costs subtotal only" : "Insufficient financial data"} />
+              <StatCard label="Human Review" value={insurance.requires_human_review ? "Required" : "Check status"} detail="Prototype assessment" />
+            </div>
+            {insurance.incident_assessment?.description && <p>{insurance.incident_assessment.description}</p>}
+            <p className="note">The risk score is a rule-based prototype indicator. It is not claim probability, confirmed damage, policy coverage or a final insurance decision.</p>
+          </>
+        )}
+      </section>
+
+      <section className="panel">
+        <div className="panel-action-row">
+          <h2>Incident, Worker & Financial Details</h2>
+          <span className="status-pill">Saved per assessment</span>
+        </div>
+        <p>Enter verified incident information and actual cost amounts. Leave unknown fields blank; blank amounts are not treated as zero.</p>
+        <label className="environment-field">
+          Assessment ID
+          <select value={selectedImageId} onChange={(e) => setSelectedImageId(e.target.value)} disabled={incidentLoading || incidentSaving}>
+            {[...new Set([result?.image_id, ...audits.map((row) => row.image_id)].filter(Boolean))].map((imageId) => (
+              <option key={imageId} value={imageId}>{imageId}</option>
+            ))}
+          </select>
+        </label>
+        {!selectedImageId && <p className="note">Run an assessment first to select an Assessment ID.</p>}
+        {incidentLoading ? <p>Loading saved incident details...</p> : (
+          <form onSubmit={saveIncident}>
+            <h3>Worker Details</h3>
+            <div className="stats">
+              <label className="environment-field">Worker name
+                <input value={incident.worker_name} onChange={(e) => updateIncident("worker_name", e.target.value)} maxLength={150} placeholder="Enter worker name" />
+              </label>
+              <label className="environment-field">Worker ID
+                <input value={incident.worker_id} onChange={(e) => updateIncident("worker_id", e.target.value)} maxLength={100} placeholder="Enter worker ID" />
+              </label>
+            </div>
+            <h3>Incident Information</h3>
+            <div className="stats">
+              <label className="environment-field">Incident type
+                <select value={incident.incident_type} onChange={(e) => updateIncident("incident_type", e.target.value)}>
+                  <option value="">Select incident type</option>
+                  <option value="Fall">Fall</option>
+                  <option value="PPE-related concern">PPE-related concern</option>
+                  <option value="Equipment-related incident">Equipment-related incident</option>
+                  <option value="Vehicle-related incident">Vehicle-related incident</option>
+                  <option value="Fire / Electrical">Fire / Electrical</option>
+                  <option value="Property damage">Property damage</option>
+                  <option value="Near miss">Near miss</option>
+                  <option value="Other">Other</option>
+                </select>
+              </label>
+              <label className="environment-field">Incident date
+                <input type="date" value={incident.incident_date} onChange={(e) => updateIncident("incident_date", e.target.value)} />
+              </label>
+              <label className="environment-field">Site / incident location
+                <input value={incident.location} onChange={(e) => updateIncident("location", e.target.value)} maxLength={255} placeholder="Enter site or zone" />
+              </label>
+            </div>
+            <label className="environment-field">Incident description
+              <textarea value={incident.description} onChange={(e) => updateIncident("description", e.target.value)} maxLength={5000} rows={3} placeholder="Describe only verified incident details" />
+            </label>
+            <h3>Injury Details</h3>
+            <div className="stats">
+              <label className="environment-field">Injury type
+                <input value={incident.injury_type} onChange={(e) => updateIncident("injury_type", e.target.value)} maxLength={100} placeholder="Enter injury type, if any" />
+              </label>
+              <label className="environment-field">Injury severity
+                <select value={incident.injury_severity} onChange={(e) => updateIncident("injury_severity", e.target.value)}>
+                  <option value="">Not provided</option>
+                  <option value="No injury reported">No injury reported</option>
+                  <option value="Minor">Minor</option>
+                  <option value="Moderate">Moderate</option>
+                  <option value="Serious">Serious</option>
+                  <option value="Critical">Critical</option>
+                  <option value="Unknown">Unknown</option>
+                </select>
+              </label>
+            </div>
+            <h3>Verified Financial Inputs (INR)</h3>
+            <div className="stats">
+              {[["repair_cost", "Repair / equipment cost"], ["medical_expenses", "Medical expenses"], ["interruption_loss", "Business interruption loss"], ["third_party_liability", "Third-party costs / liability"], ["other_expenses", "Other expenses"]].map(([field, label]) => (
+                <label className="environment-field" key={field}>{label}
+                  <input type="number" min="0" step="0.01" value={incident[field]} onChange={(e) => updateIncident(field, e.target.value)} placeholder="Amount in INR" />
+                </label>
+              ))}
+            </div>
+            <p className="note">Only supplied amounts are added as a subtotal. This is not a complete loss estimate, insurance approval, or policy coverage decision.</p>
+            {incidentError && <p className="error">{incidentError}</p>}
+            {incidentMessage && <p className="note">{incidentMessage}</p>}
+            <div className="panel-action-row">
+              <button type="submit" disabled={!selectedImageId || incidentSaving}>{incidentSaving ? "Saving..." : "Save Incident Details"}</button>
+              <button type="button" onClick={downloadIncidentPdf} disabled={!selectedImageId || pdfLoading}>{pdfLoading ? "Preparing PDF..." : "Download PDF Report"}</button>
+            </div>
+          </form>
+        )}
+      </section>
+
+      <section className="panel">
+        <h2>Estimated Financial Exposure</h2>
+        {!insurance ? <p>Run an assessment to view the Insurance Agent output.</p> : (
+          <>
+            {typeof exposure?.estimated_exposure === "number" ? (
+              <div className="risk-card">
+                <span>Estimated exposure{exposure.currency ? ` (${exposure.currency})` : ""}</span>
+                <h2>{exposure.currency === "INR" || !exposure.currency ? formatINR(exposure.estimated_exposure) : `${exposure.currency} ${exposure.estimated_exposure.toLocaleString("en-IN")}`}</h2>
+                <strong>{exposure.status?.replaceAll("_", " ")}</strong>
+              </div>
+            ) : suppliedCostSubtotal !== null ? (
+              <div className="risk-card">
+                <span>Subtotal of supplied financial inputs (INR)</span>
+                <h2>{formatINR(suppliedCostSubtotal)}</h2>
+                <strong>Partial inputs only — not a complete exposure estimate</strong>
+                <p>Only the amounts currently entered in the incident form are included. Missing cost categories are not assumed to be zero.</p>
+              </div>
+            ) : (
+              <p><strong>Actual amount is not calculated yet.</strong> Backend response reports insufficient financial data. Enter verified amounts in Incident, Worker & Financial Details. No rupee amount is being invented.</p>
+            )}
+            {components.length > 0 && (
+              <>
+                <h3>Exposure components</h3>
+                {components.map(([key, item]) => (
+                  <div className="detection" key={key}>
+                    <div>
+                      <strong>{item?.label || key.replaceAll("_", " ")}</strong>
+                      <p>{typeof item?.amount === "number" ? formatINR(item.amount) : "Amount not supplied"}</p>
+                    </div>
+                  </div>
+                ))}
+              </>
+            )}
+            {Array.isArray(exposure?.assumptions) && exposure.assumptions.length > 0 && (
+              <><h3>Calculation assumptions</h3><ul>{exposure.assumptions.map((item, i) => <li key={i}>{typeof item === "string" ? item : JSON.stringify(item)}</li>)}</ul></>
+            )}
+          </>
+        )}
+        <p className="note">An estimated amount requires verified cost/asset information such as repair cost, medical expenses, interruption loss or third-party liability. The current image-analysis request does not submit those financial inputs to the backend.</p>
+      </section>
+
+      <section className="panel">
+        <h2>Insurance Risk Factors</h2>
+        {factors.length ? factors.map((factor, index) => (
+          <div className="detection" key={`${factor.factor || "factor"}-${index}`}>
+            <div>
+              <strong>{factor.factor || `Risk factor ${index + 1}`}</strong>
+              <p>Score contribution: {factor.score_contribution ?? "Not specified"}</p>
+              <p>{factor.evidence || "No evidence description supplied."}</p>
+            </div>
+          </div>
+        )) : <p>No risk factors are available for the current assessment.</p>}
+        {insurance && <><h3>Evidence summary</h3><p>Site risk score: {evidence.site_risk_score ?? "—"}</p><p>Compliance concerns: {evidence.compliance_concern_count ?? "—"}</p><p>Checklist reviews: {evidence.checklist_review_count ?? "—"}</p><p>Safety events: {evidence.safety_event_count ?? "—"}</p><p>Safety alerts: {evidence.safety_alert_count ?? "—"}</p></>}
+        {limitations.length > 0 && <><h3>Assessment limitations</h3><ul>{limitations.map((item, i) => <li key={i}>{item}</li>)}</ul></>}
+      </section>
+
+      <section className="panel">
+        <div className="panel-action-row">
+          <h2>Compliance Evidence & Audit Trail</h2>
+          <button type="button" onClick={refreshAudits} disabled={auditLoading}>{auditLoading ? "Refreshing..." : "↻ Refresh"}</button>
+        </div>
+        {auditError && <p className="error">{auditError}</p>}
+        {auditLoading && auditRows.length === 0 ? <p>Loading audit records...</p> : auditRows.length === 0 ? (
+          <p>No saved compliance audit records are available yet. Run an assessment first.</p>
+        ) : auditRows.map((audit, index) => {
+          const id = audit.audit_id || audit.id;
+          return (
+            <div className="detection" key={id || index}>
+              <div>
+                <strong>{audit.title || audit.check_title || audit.check_id || `Audit record ${index + 1}`}</strong>
+                <p>Status: {audit.status || "Not available"}</p>
+                <p>Reviewer decision: {audit.reviewer_decision || "Pending"}</p>
+                <p>Assessment ID: {audit.image_id || result?.image_id || "Not available"}</p>
+                {Array.isArray(audit.evidence) && audit.evidence.length > 0 ? (
+                  <div className="audit-evidence-list">
+                    <strong>Evidence observations</strong>
+                    {audit.evidence.map((item, evidenceIndex) => (
+                      <p key={`${item.class || "evidence"}-${evidenceIndex}`}>
+                        {item.class || "Observation"} · Confidence: {Number.isFinite(Number(item.confidence)) ? `${(Number(item.confidence) * 100).toFixed(1)}%` : "Not available"}
+                      </p>
+                    ))}
+                  </div>
+                ) : <p>Evidence: No supporting detection recorded.</p>}
+                {audit.reviewer_remarks && <p>Reviewer remarks: {audit.reviewer_remarks}</p>}
+                {(!audit.reviewer_decision || audit.reviewer_decision === "pending") ? (
+                  <>
+                    <label className="environment-field">
+                      Review remarks
+                      <input value={remarks[id] || ""} onChange={(e) => setRemarks((old) => ({ ...old, [id]: e.target.value }))} placeholder="Add reviewer remarks (optional)" maxLength={1000} />
+                    </label>
+                    {id && <div className="panel-action-row">
+                      <button type="button" disabled={Boolean(busyAudit)} onClick={() => reviewAudit(id, "confirmed_violation")}>{busyAudit === id ? "Saving..." : "Confirm concern"}</button>
+                      <button type="button" disabled={Boolean(busyAudit)} onClick={() => reviewAudit(id, "not_a_violation")}>{busyAudit === id ? "Saving..." : "Not a violation"}</button>
+                      <button type="button" disabled={Boolean(busyAudit)} onClick={() => reviewAudit(id, "needs_more_evidence")}>{busyAudit === id ? "Saving..." : "Need more evidence"}</button>
+                    </div>}
+                  </>
+                ) : (
+                  <p className="note">Review decision saved. No further action is available for this record.</p>
+                )}
+              </div>
+            </div>
+          );
+        })}
+        <p className="note">Only an authorized reviewer should record a decision after checking the original image and applicable requirements. An automated checklist result alone is not proof of a legal violation.</p>
+      </section>
+
+      <section className="panel">
+        <h2>Violation / Claim Documentation</h2>
+        {!documentation ? <p>No claim documentation output is available in the current assessment.</p> : (
+          <>
+            <p className="note">Draft support material only. It is not an insurance claim submission or a verified incident report.</p>
+            <div className="stats">
+              <StatCard label="Report ID" value={documentation.report_id ? `${documentation.report_id.slice(0, 8)}…` : "—"} detail={documentation.report_type || "Draft report"} />
+              <StatCard label="Report Status" value="Draft" detail="Pending human review" />
+              <StatCard label="Detected Objects" value={documentation.evidence?.detection_count ?? 0} detail="AI observations" />
+              <StatCard label="Possible Issues" value={documentation.documentation_summary?.possible_issue_count ?? 0} detail="Require verification" />
+            </div>
+            <p>Generated: {documentation.generated_at ? new Date(documentation.generated_at).toLocaleString() : "Date unavailable"}</p>
+            <p>Assessment ID: {documentation.image_id || "Not available"}</p>
+
+            <h3>Incident Information</h3>
+            <div className="detection"><div>
+              <p><strong>Type:</strong> {documentation.incident?.incident_type || "Not provided"}</p>
+              <p><strong>Date:</strong> {documentation.incident?.incident_date || "Not provided"}</p>
+              <p><strong>Location:</strong> {documentation.incident?.location || "Not provided"}</p>
+              <p><strong>Description:</strong> {documentation.incident?.description || "Not provided"}</p>
+            </div></div>
+
+            <h3>Detection Evidence</h3>
+            {(documentation.evidence?.detections || []).length ? documentation.evidence.detections.map((item, index) => (
+              <div className="detection" key={`${item.class || "detection"}-${index}`}><div>
+                <strong>{item.class || "Detected object"}</strong>
+                <p>Confidence: {Number.isFinite(Number(item.confidence)) ? `${(Number(item.confidence) * 100).toFixed(1)}%` : "Not available"}</p>
+                <p>Zone: {item.zone_name || "Not assigned"}</p>
+              </div></div>
+            )) : <p>No detection evidence recorded.</p>}
+
+            <h3>Compliance Checklist</h3>
+            {(documentation.evidence?.checklist_results || []).length ? documentation.evidence.checklist_results.map((item) => (
+              <div className="detection" key={item.check_id || item.title}><div>
+                <strong>{item.title || item.check_id}</strong>
+                <p>Status: {item.status || "Not assessed"}</p>
+                <p>Evidence items: {item.evidence?.length ?? 0}</p>
+              </div></div>
+            )) : <p>No checklist results recorded.</p>}
+
+            <h3>Safety Events & Alerts</h3>
+            {(documentation.evidence?.safety_events || []).length ? documentation.evidence.safety_events.map((item) => (
+              <div className="detection" key={item.event_id}><div>
+                <strong>{item.message || item.class || "Safety event"}</strong>
+                <p>Zone: {item.zone_name || "Not assigned"} · Confidence: {Number.isFinite(Number(item.confidence)) ? `${(Number(item.confidence) * 100).toFixed(1)}%` : "Not available"}</p>
+                <p>Human review required: {item.requires_human_review ? "Yes" : "No"}</p>
+              </div></div>
+            )) : <p>No safety events recorded.</p>}
+
+            <h3>Safety Alerts</h3>
+            {(documentation.evidence?.safety_alerts || []).length ? documentation.evidence.safety_alerts.map((item) => (
+              <div className="detection" key={item.alert_id}><div>
+                <strong>{item.message || item.class || "Safety alert"}</strong>
+                <p>Status: {item.status || "Open"} · Zone: {item.zone_name || "Not assigned"}</p>
+                <p>Human review required: {item.requires_human_review ? "Yes" : "No"}</p>
+              </div></div>
+            )) : <p>No safety alerts recorded.</p>}
+
+            <h3>Assessment Limitations</h3>
+            <ul>{(documentation.limitations || []).map((item, index) => <li key={index}>{item}</li>)}</ul>
+            <p className="note">AI detections are preliminary observations. Verify the original image and incident records before making compliance, safety or insurance decisions.</p>
+          </>
+        )}
+      </section>
+    </>
+  );
+}
+
 /* ================================
    SAFETY WORKFLOW
 ================================ */
@@ -1139,6 +1671,135 @@ function ReportsPage({ result, processedImage }) {
           </section>
         </>
       )}
+    </>
+  );
+}
+
+
+function ManageInspectorsPage({ token }) {
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [sites, setSites] = useState("");
+  const [inspectors, setInspectors] = useState([]);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function loadInspectors() {
+    const response = await fetch(`${API}/admin/inspectors`, { headers: { Authorization: `Bearer ${token}` } });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.detail || "Could not load inspectors.");
+    setInspectors(data.inspectors || []);
+  }
+
+  useEffect(() => { loadInspectors().catch((err) => setError(err.message)); }, [token]);
+
+  async function createAccount(event) {
+    event.preventDefault(); setBusy(true); setError(""); setMessage("");
+    try {
+      const response = await fetch(`${API}/admin/inspectors`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ name, email, password, sites: sites.split(",").map((site) => site.trim()).filter(Boolean) }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "Could not create inspector.");
+      setMessage(`Inspector account created for ${data.inspector.name}.`);
+      setName(""); setEmail(""); setPassword(""); setSites("");
+      await loadInspectors();
+    } catch (err) { setError(err.message); } finally { setBusy(false); }
+  }
+
+  async function updateInspectorStatus(inspector) {
+    const nextStatus = !inspector.is_active;
+
+    const action = nextStatus ? "reactivate" : "deactivate";
+
+    const confirmed = window.confirm(
+      `Are you sure you want to ${action} ${inspector.name}'s account?`
+    );
+
+    if (!confirmed) return;
+
+    setBusy(true);
+    setError("");
+    setMessage("");
+
+    try {
+      const response = await fetch(
+        `${API}/admin/inspectors/${inspector.id}/status`,
+        {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            is_active: nextStatus,
+          }),
+        }
+      );
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.detail || "Could not update inspector status.");
+      }
+
+      setMessage(data.message);
+      await loadInspectors();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <PageHeader title="Manage Inspectors" subtitle="Create Site Inspector login credentials and assign construction sites." />
+      <section className="panel">
+        <h2>Create Site Inspector Account</h2>
+        <form onSubmit={createAccount} className="environment-form">
+          <label className="environment-field">Full name<input value={name} onChange={(e) => setName(e.target.value)} required maxLength={100} /></label>
+          <label className="environment-field">Login email / ID<input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required maxLength={255} /></label>
+          <label className="environment-field">Temporary password<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={8} maxLength={128} /></label>
+          <label className="environment-field">Assigned site names (comma separated)<input value={sites} onChange={(e) => setSites(e.target.value)} placeholder="e.g. Site A, Site B" required /></label>
+          <button type="submit" disabled={busy}>{busy ? "Creating..." : "Create Inspector Account"}</button>
+        </form>
+        {message && <p className="note">{message}</p>}
+        {error && <p className="error">{error}</p>}
+      </section>
+      <section className="panel">
+        <h2>Existing Site Inspectors</h2>
+        {inspectors.length ? inspectors.map((item) => (
+          <div className="finding-card" key={item.id}>
+            <strong>{item.name}</strong>
+
+            <p>{item.email}</p>
+
+            <p>
+              Assigned sites: {(item.sites || []).join(", ")}
+            </p>
+
+            <p>
+              Status:{" "}
+              <strong>
+                {item.is_active ? "Active" : "Deactivated"}
+              </strong>
+            </p>
+
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => updateInspectorStatus(item)}
+            >
+              {item.is_active ? "Deactivate Inspector" : "Reactivate Inspector"}
+            </button>
+          </div>
+        )) : <p>No inspector accounts created yet.</p>}
+      </section>
     </>
   );
 }
@@ -1488,6 +2149,16 @@ function App() {
             }
           />
 
+          <Route
+            path="/milestone-3"
+            element={<InsuranceClaimsPage result={result} token={token} />}
+          />
+
+
+          <Route
+            path="/admin/inspectors"
+            element={user?.role === "admin" ? <ManageInspectorsPage token={token} /> : <Navigate to="/" replace />}
+          />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
 
@@ -1501,4 +2172,3 @@ function App() {
 }
 
 export default App;
-

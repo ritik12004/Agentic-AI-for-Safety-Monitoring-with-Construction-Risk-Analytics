@@ -1,4 +1,3 @@
-
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from math import isfinite
@@ -15,7 +14,6 @@ CONFIDENCE_THRESHOLD = 0.25
 
 
 def _optional_text(item, key):
-    """Return optional metadata only when a non-empty string is supplied."""
     value = item.get(key)
 
     if isinstance(value, str) and value.strip():
@@ -24,14 +22,10 @@ def _optional_text(item, key):
     return None
 
 
-# ---------------- Safety Agent ----------------
-
 def run_safety_agent(detections):
     """
     Analyze YOLO detections and generate possible PPE events and alerts.
-
-    Worker and zone metadata are used only when supplied by an
-    upstream component. No worker identity or site zone is guessed.
+    These observations require human review.
     """
 
     if not isinstance(detections, list):
@@ -60,8 +54,10 @@ def run_safety_agent(detections):
             or not 0 <= confidence <= 1
         ):
             raise ValueError(
-                "Detection confidence must be a finite number between 0 and 1."
+                "Detection confidence must be between 0 and 1."
             )
+
+        confidence = float(confidence)
 
         if confidence < CONFIDENCE_THRESHOLD:
             continue
@@ -70,14 +66,14 @@ def run_safety_agent(detections):
             continue
 
         event_id = str(uuid4())
+        alert_id = str(uuid4())
         timestamp = datetime.now(timezone.utc).isoformat()
-        confidence_score = round(float(confidence), 3)
+
+        message = MISSING_PPE_CLASSES[label]
 
         zone_id = _optional_text(item, "zone_id")
         zone_name = _optional_text(item, "zone_name")
         worker_id = _optional_text(item, "worker_id")
-
-        message = MISSING_PPE_CLASSES[label]
 
         event = {
             "event_id": event_id,
@@ -85,7 +81,7 @@ def run_safety_agent(detections):
             "class": label,
             "ppe_class": label,
             "message": message,
-            "confidence": confidence_score,
+            "confidence": round(confidence, 3),
             "timestamp": timestamp,
             "requires_human_review": True,
             "zone_id": zone_id,
@@ -94,10 +90,12 @@ def run_safety_agent(detections):
         }
 
         alert = {
-            "alert_id": str(uuid4()),
+            "alert_id": alert_id,
             "event_id": event_id,
+            "event_type": "ppe_violation",
+            "class": label,
             "message": message,
-            "confidence": confidence_score,
+            "confidence": round(confidence, 3),
             "status": "Open",
             "timestamp": timestamp,
             "requires_human_review": True,
@@ -109,7 +107,7 @@ def run_safety_agent(detections):
         events.append(event)
         alerts.append(alert)
 
-    zones_with_events = sorted({
+    affected_zones = sorted({
         event["zone_id"]
         for event in events
         if event["zone_id"] is not None
@@ -133,37 +131,29 @@ def run_safety_agent(detections):
                 event["worker_id"] is not None
                 for event in events
             ),
-            "affected_zone_ids": zones_with_events,
+            "affected_zone_ids": affected_zones,
         },
         "note": (
             "These are AI-generated PPE observations based on detected "
-            "labels. They do not confirm an actual safety violation or "
-            "identify individual workers. Zone and worker metadata are "
-            "included only when supplied by an upstream component. "
-            "Human review is required."
+            "labels. They do not confirm actual safety violations or "
+            "identify individual workers. Human review is required."
         ),
     }
 
 
-# ---------------- Backward Compatibility ----------------
-
 def run_safety_workflow(detections):
-    """
-    Compatibility wrapper for code using the previous function name.
-    The LangGraph workflow is handled by backend/app_safety.py.
-    """
-
-    if not isinstance(detections, list):
-        raise ValueError("Detections must be provided as a list.")
+    """Backward-compatible workflow interface."""
 
     result = run_safety_agent(detections)
+    alert_required = result["total_alerts"] > 0
 
     return {
         "safety_result": result,
         "findings": result["events"],
+        "events": result["events"],
+        "alerts": result["alerts"],
+        "alert_required": alert_required,
         "decision": (
-            "pending_safety_review"
-            if result["total_events"] > 0
-            else "no_violation_detected"
+            "alert_required" if alert_required else "no_alert"
         ),
     }
